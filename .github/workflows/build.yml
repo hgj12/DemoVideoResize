@@ -130,6 +130,13 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with: { pattern: VideoImprover-*, merge-multiple: true }
-      - run: gh release create "$GITHUB_REF_NAME" VideoImprover-* --repo "$GITHUB_REPOSITORY" --title "Video Improver $GITHUB_REF_NAME" --notes "Mac - VideoImprover-Mac.dmg. Windows - VideoImprover-Windows.exe. See the README for first-launch steps."
+      - name: Attach the apps to the release
+        run: |
+          # The release already exists when it was published from the GitHub website.
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 ||
+            gh release create "$GITHUB_REF_NAME" --verify-tag --title "Video Improver $GITHUB_REF_NAME" \
+              --notes "Mac: VideoImprover-Mac.dmg. Windows: VideoImprover-Windows.exe. See the README for first-launch steps."
+          gh release upload "$GITHUB_REF_NAME" VideoImprover-* --clobber
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
