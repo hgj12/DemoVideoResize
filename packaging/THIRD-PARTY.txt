@@ -1,0 +1,6 @@
+Video Improver includes an unmodified FFmpeg 6.1.1 program, which it runs as a
+separate process. FFmpeg is licensed under the GNU General Public License,
+version 3 or later: https://www.gnu.org/licenses/gpl-3.0.html
+
+FFmpeg source code:  https://ffmpeg.org/releases/ffmpeg-6.1.1.tar.xz
+Binary distribution: https://github.com/eugeneware/ffmpeg-static/releases/tag/b6.1.1
