@@ -7,7 +7,9 @@ It works fully offline: FFmpeg is included, and nothing else needs to be install
 
 1. Open the app.
 2. Drop in one or more videos, or click to choose them.
-3. `Name_improved.mp4` appears next to each original. Existing files are never overwritten.
+3. To shrink a large video, pick a smaller size from its **Resolution** menu. The menu lists only
+   sizes below the original, so a video is never enlarged.
+4. Click **Convert**. `Name_improved.mp4` appears next to each original. Existing files are never overwritten.
 
 ## Install
 
@@ -27,6 +29,9 @@ If SmartScreen appears, click **More info → Run anyway**.
 ffmpeg -i INPUT -c:v libx264 -preset medium -crf 23 -profile:v high -level 4.2 \
   -pix_fmt yuv420p -c:a aac -b:a 160k -movflags +faststart OUTPUT.mp4
 ```
+
+Choosing a smaller resolution adds a `scale` filter that keeps the video's shape. "1080p" means the
+shorter side becomes 1080 pixels, so portrait videos work too.
 
 If the width or height is an odd number, which H.264 can't store in this format, it also crops
 one pixel from that side.

@@ -19,11 +19,21 @@ use eframe::egui::{self, Align, Color32, Layout, RichText};
 const VIDEO_EXTENSIONS: &[&str] = &[
     "mov", "mp4", "m4v", "mkv", "avi", "webm", "wmv", "flv", "mpg", "mpeg", "mts", "m2ts", "ts", "3gp",
 ];
+/// Sizes offered in the menu, by the length of the video's shorter side.
+const RESOLUTIONS: &[(u32, &str)] = &[
+    (2160, "4K (2160p)"),
+    (1440, "1440p"),
+    (1080, "Full HD (1080p)"),
+    (720, "HD (720p)"),
+    (480, "480p"),
+];
 const GREEN: Color32 = Color32::from_rgb(38, 150, 90);
 const RED: Color32 = Color32::from_rgb(205, 60, 60);
 const ACCENT: Color32 = Color32::from_rgb(70, 95, 220);
 
 enum State {
+    /// Added, and waiting for the user to press Convert.
+    Ready,
     Waiting,
     Converting(f32),
     Done { output: PathBuf, sizes: String },
@@ -33,6 +43,10 @@ enum State {
 
 struct Job {
     input: PathBuf,
+    /// `None` until the file has been read, or if it can't be.
+    size: Option<(u32, u32)>,
+    /// New length of the shorter side; `None` keeps the original size.
+    resolution: Option<u32>,
     state: State,
     cancel: Arc<AtomicBool>,
 }
@@ -51,13 +65,31 @@ struct App {
 
 impl App {
     fn add(&mut self, files: Vec<PathBuf>, ctx: &egui::Context) {
-        let mut jobs = lock(&self.jobs);
-        jobs.extend(files.into_iter().filter(|f| f.is_file()).map(|input| Job {
-            input,
-            state: State::Waiting,
+        let files: Vec<_> = files.into_iter().filter(|f| f.is_file()).collect();
+        lock(&self.jobs).extend(files.iter().map(|input| Job {
+            input: input.clone(),
+            size: None,
+            resolution: None,
+            state: State::Ready,
             cancel: Arc::default(),
         }));
-        drop(jobs);
+        let (jobs, ctx) = (Arc::clone(&self.jobs), ctx.clone());
+        thread::spawn(move || {
+            let Ok(ffmpeg) = ffmpeg::locate() else { return };
+            for input in files {
+                let size = convert::video_size(&ffmpeg, &input);
+                for job in lock(&jobs).iter_mut().filter(|j| j.input == input) {
+                    job.size = size;
+                }
+                ctx.request_repaint();
+            }
+        });
+    }
+
+    fn convert_all(&mut self, ctx: &egui::Context) {
+        for job in lock(&self.jobs).iter_mut().filter(|j| matches!(j.state, State::Ready)) {
+            job.state = State::Waiting;
+        }
         self.start_worker(ctx);
     }
 
@@ -73,13 +105,13 @@ impl App {
 /// Converts waiting videos one at a time until none are left.
 fn work(jobs: &Jobs, ctx: &egui::Context) {
     loop {
-        let (input, cancel) = {
+        let (input, resolution, cancel) = {
             let mut jobs = lock(jobs);
             let Some(job) = jobs.iter_mut().find(|j| matches!(j.state, State::Waiting)) else {
                 break;
             };
             job.state = State::Converting(0.0);
-            (job.input.clone(), Arc::clone(&job.cancel))
+            (job.input.clone(), job.resolution, Arc::clone(&job.cancel))
         };
         ctx.request_repaint();
         // Jobs can be cleared meanwhile, so find this one by its cancel flag, not its index.
@@ -91,7 +123,9 @@ fn work(jobs: &Jobs, ctx: &egui::Context) {
         };
         let result = ffmpeg::locate()
             .map_err(convert::Error::from)
-            .and_then(|f| convert::convert(&f, &input, &cancel, |p| set(State::Converting(p))));
+            .and_then(|f| {
+                convert::convert(&f, &input, resolution, &cancel, |p| set(State::Converting(p)))
+            });
         set(match result {
             Ok(output) => State::Done {
                 sizes: format!("{} to {}", file_size(&input), file_size(&output)),
@@ -135,6 +169,7 @@ impl eframe::App for App {
         let mut new_files: Vec<PathBuf> =
             ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
 
+        let mut convert = false;
         egui::Frame::central_panel(ui.style()).inner_margin(20).show(ui, |ui| {
             if drop_zone(ui).clicked()
                 && let Some(files) = rfd::FileDialog::new()
@@ -147,25 +182,39 @@ impl eframe::App for App {
             ui.add_space(12.0);
 
             let mut jobs = lock(&self.jobs);
-            let active = |j: &Job| matches!(j.state, State::Waiting | State::Converting(_));
+            let finished =
+                |j: &Job| matches!(j.state, State::Done { .. } | State::Failed(_) | State::Cancelled);
+            let ready = jobs.iter().filter(|j| matches!(j.state, State::Ready)).count();
             ui.horizontal(|ui| {
                 ui.label(RichText::new("The new MP4 is saved next to the original.").weak());
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if jobs.iter().any(|j| !active(j)) && ui.button("Clear finished").clicked() {
-                        jobs.retain(active);
+                    if ready > 0 {
+                        let label = match ready {
+                            1 => "Convert".to_owned(),
+                            n => format!("Convert {n} videos"),
+                        };
+                        let text = RichText::new(label).strong().color(Color32::WHITE);
+                        convert = ui.add(egui::Button::new(text).fill(ACCENT)).clicked();
+                    }
+                    if jobs.iter().any(finished) && ui.button("Clear finished").clicked() {
+                        jobs.retain(|j| !finished(j));
                     }
                 });
             });
             ui.add_space(6.0);
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                for (i, job) in jobs.iter_mut().enumerate() {
-                    ui.push_id(i, |ui| job_row(ui, job));
-                }
+                jobs.retain_mut(|job| {
+                    let id = Arc::as_ptr(&job.cancel);
+                    ui.push_id(id, |ui| job_row(ui, job)).inner
+                });
             });
         });
 
         if !new_files.is_empty() {
             self.add(new_files, &ctx);
+        }
+        if convert {
+            self.convert_all(&ctx);
         } else {
             self.start_worker(&ctx);
         }
@@ -208,13 +257,48 @@ fn drop_zone(ui: &mut egui::Ui) -> egui::Response {
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-fn job_row(ui: &mut egui::Ui, job: &mut Job) {
+/// Menu of sizes smaller than the video, or just its size when there are none.
+fn resolution_menu(ui: &mut egui::Ui, job: &mut Job) {
+    let Some((w, h)) = job.size else {
+        ui.label("Ready");
+        return;
+    };
+    let choices: Vec<_> = RESOLUTIONS.iter().filter(|(r, _)| *r < w.min(h)).collect();
+    if choices.is_empty() {
+        ui.label(format!("{w} x {h}"));
+        return;
+    }
+    let original = format!("Original ({w} x {h})");
+    let selected = choices
+        .iter()
+        .find(|(r, _)| Some(*r) == job.resolution)
+        .map_or(original.as_str(), |(_, name)| name);
+    ui.horizontal(|ui| {
+        let label = ui.label("Resolution");
+        egui::ComboBox::from_id_salt("resolution")
+            .width(190.0)
+            .selected_text(selected)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut job.resolution, None, &original);
+                for (r, name) in &choices {
+                    ui.selectable_value(&mut job.resolution, Some(*r), *name);
+                }
+            })
+            .response
+            .labelled_by(label.id);
+    });
+}
+
+/// Returns false when the user removes the video from the list.
+fn job_row(ui: &mut egui::Ui, job: &mut Job) -> bool {
+    let mut keep = true;
     egui::Frame::group(ui.style()).inner_margin(10).show(ui, |ui| {
         ui.set_width(ui.available_width());
         let name = job.input.file_name().unwrap_or_default().to_string_lossy();
         ui.horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 match &job.state {
+                    State::Ready => keep = !ui.button("Remove").clicked(),
                     State::Waiting | State::Converting(_) => {
                         if ui.button("Cancel").clicked() {
                             job.cancel.store(true, Ordering::Relaxed);
@@ -228,7 +312,7 @@ fn job_row(ui: &mut egui::Ui, job: &mut Job) {
                     State::Failed(_) | State::Cancelled => {
                         if ui.button("Try again").clicked() {
                             job.cancel = Arc::default();
-                            job.state = State::Waiting;
+                            job.state = State::Ready;
                         }
                     }
                 }
@@ -241,6 +325,7 @@ fn job_row(ui: &mut egui::Ui, job: &mut Job) {
             job.state = State::Cancelled;
         }
         match &job.state {
+            State::Ready => resolution_menu(ui, job),
             State::Waiting => {
                 ui.label("Waiting");
             }
@@ -260,13 +345,15 @@ fn job_row(ui: &mut egui::Ui, job: &mut Job) {
             }
         }
     });
+    keep
 }
 
-/// `--convert FILE` converts without a window. The release build uses it to test the packaged app.
-fn convert_from_command_line(input: &Path) -> ExitCode {
+/// `--convert FILE [RESOLUTION]` converts without a window, e.g. `--convert a.mov 720`.
+/// The release build uses it to test the packaged app.
+fn convert_from_command_line(input: &Path, resolution: Option<u32>) -> ExitCode {
     let result = ffmpeg::locate()
         .map_err(convert::Error::from)
-        .and_then(|f| convert::convert(&f, input, &AtomicBool::new(false), |_| {}));
+        .and_then(|f| convert::convert(&f, input, resolution, &AtomicBool::new(false), |_| {}));
     match result {
         Ok(output) => {
             println!("{}", output.display());
@@ -280,11 +367,17 @@ fn convert_from_command_line(input: &Path) -> ExitCode {
 }
 
 fn main() -> ExitCode {
-    let args: Vec<_> = env::args_os().skip(1).collect();
-    if let [flag, input] = args.as_slice()
+    let mut args: Vec<_> = env::args_os().skip(1).collect();
+    if let [flag, input, rest @ ..] = args.as_slice()
         && flag == "--convert"
     {
-        return convert_from_command_line(Path::new(input));
+        let resolution = rest.first().and_then(|r| r.to_str()?.parse().ok());
+        return convert_from_command_line(Path::new(input), resolution);
+    }
+    // `--start FILES` opens the window and converts right away, for testing.
+    let start = args.first().is_some_and(|a| a == "--start");
+    if start {
+        args.remove(0);
     }
 
     let mut viewport = egui::ViewportBuilder::default()
@@ -306,6 +399,9 @@ fn main() -> ExitCode {
         Box::new(|cc| {
             let mut app = App::default();
             app.add(files, &cc.egui_ctx);
+            if start {
+                app.convert_all(&cc.egui_ctx);
+            }
             Ok(Box::new(app))
         }),
     );

@@ -40,15 +40,33 @@ impl From<io::Error> for Error {
     }
 }
 
+/// Width and height of the video in `input`, if ffmpeg can read it.
+pub fn video_size(ffmpeg: &Path, input: &Path) -> Option<(u32, u32)> {
+    let mut cmd = command(ffmpeg);
+    // Without an output ffmpeg describes the input, then exits with an error.
+    let out = cmd.args(["-hide_banner", "-nostdin", "-i"]).arg(input).output().ok()?;
+    String::from_utf8_lossy(&out.stderr).lines().find_map(parse_size)
+}
+
+/// Filter that makes the shorter side `target` pixels, for landscape and portrait alike.
+/// `-2` keeps the shape and rounds the other side to an even number.
+fn scale_filter(target: u32) -> String {
+    format!("scale=w='if(lt(iw,ih),{target},-2)':h='if(lt(iw,ih),-2,{target})'")
+}
+
 /// Converts `input`, writing `<name>_improved.mp4` beside it. Never overwrites a file.
+/// `resolution` is the new length of the shorter side; `None` keeps the original size.
 pub fn convert(
     ffmpeg: &Path,
     input: &Path,
+    resolution: Option<u32>,
     cancel: &AtomicBool,
     mut progress: impl FnMut(f32),
 ) -> Result<PathBuf, Error> {
     let partial = output_path(input, "mp4.part");
-    let mut result = run(ffmpeg, input, &partial, &[], cancel, &mut progress);
+    let scale = resolution.map(scale_filter);
+    let resize: Vec<&str> = scale.iter().flat_map(|f| ["-vf", f]).collect();
+    let mut result = run(ffmpeg, input, &partial, &resize, cancel, &mut progress);
     if matches!(&result, Err(Error::Failed(log)) if log.contains("not divisible by 2")) {
         result = run(ffmpeg, input, &partial, EVEN_SIZE_ARGS, cancel, &mut progress);
     }
@@ -79,6 +97,18 @@ fn output_path(input: &Path, ext: &str) -> PathBuf {
         .expect("an unused file name")
 }
 
+fn command(ffmpeg: &Path) -> Command {
+    #[allow(unused_mut)]
+    let mut cmd = Command::new(ffmpeg);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
 fn run(
     ffmpeg: &Path,
     input: &Path,
@@ -90,7 +120,7 @@ fn run(
     if cancel.load(Ordering::Relaxed) {
         return Err(Error::Cancelled);
     }
-    let mut cmd = Command::new(ffmpeg);
+    let mut cmd = command(ffmpeg);
     cmd.args(["-hide_banner", "-nostdin", "-nostats", "-progress", "pipe:1", "-y", "-i"])
         .arg(input)
         .args(ENCODE_ARGS)
@@ -100,12 +130,6 @@ fn run(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
     let mut child = cmd
         .spawn()
         .map_err(|e| Error::Failed(format!("Could not start the converter: {e}")))?;
@@ -167,9 +191,26 @@ fn parse_duration(line: &str) -> Option<u64> {
     Some((seconds * 1e6) as u64)
 }
 
+/// Size from ffmpeg's `Stream #0:0: Video: h264 (High), yuv420p, 1920x1080 [SAR ...], ...` line.
+fn parse_size(line: &str) -> Option<(u32, u32)> {
+    let (_, details) = line.trim().strip_prefix("Stream #")?.split_once(" Video: ")?;
+    details.split([' ', ',']).find_map(|word| {
+        let (w, h) = word.split_once('x')?;
+        // Skips codec tags such as 0x31637661.
+        Some((w.parse().ok().filter(|w| *w > 0)?, h.parse().ok()?))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_video_size() {
+        let line = "  Stream #0:0[0x1](und): Video: h264 (High) (avc1 / 0x31637661), yuv420p(tv, bt709), 3840x2160 [SAR 1:1 DAR 16:9], 30 fps";
+        assert_eq!(parse_size(line), Some((3840, 2160)));
+        assert_eq!(parse_size("Stream #0:1: Audio: aac (mp4a / 0x6134706D), 48000 Hz"), None);
+    }
 
     #[test]
     fn reads_duration() {
