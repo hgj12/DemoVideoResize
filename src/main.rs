@@ -47,6 +47,8 @@ struct Job {
     size: Option<(u32, u32)>,
     /// New length of the shorter side; `None` keeps the original size.
     resolution: Option<u32>,
+    /// Where the new file goes; `None` means beside the original. Set when Convert is pressed.
+    folder: Option<PathBuf>,
     state: State,
     cancel: Arc<AtomicBool>,
 }
@@ -60,6 +62,8 @@ fn lock(jobs: &Jobs) -> MutexGuard<'_, Vec<Job>> {
 #[derive(Default)]
 struct App {
     jobs: Jobs,
+    /// Chosen folder for new files; `None` means beside each original.
+    folder: Option<PathBuf>,
     worker: Option<JoinHandle<()>>,
 }
 
@@ -70,6 +74,7 @@ impl App {
             input: input.clone(),
             size: None,
             resolution: None,
+            folder: None,
             state: State::Ready,
             cancel: Arc::default(),
         }));
@@ -88,6 +93,7 @@ impl App {
 
     fn convert_all(&mut self, ctx: &egui::Context) {
         for job in lock(&self.jobs).iter_mut().filter(|j| matches!(j.state, State::Ready)) {
+            job.folder.clone_from(&self.folder);
             job.state = State::Waiting;
         }
         self.start_worker(ctx);
@@ -105,13 +111,13 @@ impl App {
 /// Converts waiting videos one at a time until none are left.
 fn work(jobs: &Jobs, ctx: &egui::Context) {
     loop {
-        let (input, resolution, cancel) = {
+        let (input, folder, resolution, cancel) = {
             let mut jobs = lock(jobs);
             let Some(job) = jobs.iter_mut().find(|j| matches!(j.state, State::Waiting)) else {
                 break;
             };
             job.state = State::Converting(0.0);
-            (job.input.clone(), job.resolution, Arc::clone(&job.cancel))
+            (job.input.clone(), job.folder.clone(), job.resolution, Arc::clone(&job.cancel))
         };
         ctx.request_repaint();
         // Jobs can be cleared meanwhile, so find this one by its cancel flag, not its index.
@@ -124,7 +130,9 @@ fn work(jobs: &Jobs, ctx: &egui::Context) {
         let result = ffmpeg::locate()
             .map_err(convert::Error::from)
             .and_then(|f| {
-                convert::convert(&f, &input, resolution, &cancel, |p| set(State::Converting(p)))
+                convert::convert(&f, &input, folder.as_deref(), resolution, &cancel, |p| {
+                    set(State::Converting(p));
+                })
             });
         set(match result {
             Ok(output) => State::Done {
@@ -180,13 +188,20 @@ impl eframe::App for App {
                 new_files.extend(files);
             }
             ui.add_space(12.0);
+            folder_picker(ui, &mut self.folder);
+            ui.add_space(6.0);
 
             let mut jobs = lock(&self.jobs);
             let finished =
                 |j: &Job| matches!(j.state, State::Done { .. } | State::Failed(_) | State::Cancelled);
             let ready = jobs.iter().filter(|j| matches!(j.state, State::Ready)).count();
             ui.horizontal(|ui| {
-                ui.label(RichText::new("The new MP4 is saved next to the original.").weak());
+                let count = match jobs.len() {
+                    0 => "No videos added yet".to_owned(),
+                    1 => "1 video".to_owned(),
+                    n => format!("{n} videos"),
+                };
+                ui.label(RichText::new(count).weak());
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ready > 0 {
                         let label = match ready {
@@ -229,6 +244,33 @@ impl eframe::App for App {
             let _ = worker.join();
         }
     }
+}
+
+/// Shows where new files are saved, with buttons to change it.
+fn folder_picker(ui: &mut egui::Ui, folder: &mut Option<PathBuf>) {
+    ui.horizontal(|ui| {
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if ui.button("Change folder").clicked() {
+                let mut dialog = rfd::FileDialog::new();
+                if let Some(current) = folder.as_ref() {
+                    dialog = dialog.set_directory(current);
+                }
+                if let Some(chosen) = dialog.pick_folder() {
+                    *folder = Some(chosen);
+                }
+            }
+            if folder.is_some() && ui.button("Use original folder").clicked() {
+                *folder = None;
+            }
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                let text = match folder {
+                    Some(folder) => format!("Save to: {}", folder.display()),
+                    None => "Save to: same folder as the original".to_owned(),
+                };
+                ui.add(egui::Label::new(text).truncate());
+            });
+        });
+    });
 }
 
 fn drop_zone(ui: &mut egui::Ui) -> egui::Response {
@@ -348,12 +390,16 @@ fn job_row(ui: &mut egui::Ui, job: &mut Job) -> bool {
     keep
 }
 
-/// `--convert FILE [RESOLUTION]` converts without a window, e.g. `--convert a.mov 720`.
+/// `--convert FILE [RESOLUTION [FOLDER]]` converts without a window, e.g. `--convert a.mov 720`.
 /// The release build uses it to test the packaged app.
-fn convert_from_command_line(input: &Path, resolution: Option<u32>) -> ExitCode {
+fn convert_from_command_line(
+    input: &Path,
+    resolution: Option<u32>,
+    folder: Option<&Path>,
+) -> ExitCode {
     let result = ffmpeg::locate()
         .map_err(convert::Error::from)
-        .and_then(|f| convert::convert(&f, input, resolution, &AtomicBool::new(false), |_| {}));
+        .and_then(|f| convert::convert(&f, input, folder, resolution, &AtomicBool::new(false), |_| {}));
     match result {
         Ok(output) => {
             println!("{}", output.display());
@@ -372,7 +418,7 @@ fn main() -> ExitCode {
         && flag == "--convert"
     {
         let resolution = rest.first().and_then(|r| r.to_str()?.parse().ok());
-        return convert_from_command_line(Path::new(input), resolution);
+        return convert_from_command_line(Path::new(input), resolution, rest.get(1).map(Path::new));
     }
     // `--start FILES` opens the window and converts right away, for testing.
     let start = args.first().is_some_and(|a| a == "--start");

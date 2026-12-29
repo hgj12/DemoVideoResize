@@ -54,16 +54,18 @@ fn scale_filter(target: u32) -> String {
     format!("scale=w='if(lt(iw,ih),{target},-2)':h='if(lt(iw,ih),-2,{target})'")
 }
 
-/// Converts `input`, writing `<name>_improved.mp4` beside it. Never overwrites a file.
+/// Converts `input`, writing `<name>_improved.mp4` to `folder`, or beside the original if `None`.
+/// Never overwrites a file.
 /// `resolution` is the new length of the shorter side; `None` keeps the original size.
 pub fn convert(
     ffmpeg: &Path,
     input: &Path,
+    folder: Option<&Path>,
     resolution: Option<u32>,
     cancel: &AtomicBool,
     mut progress: impl FnMut(f32),
 ) -> Result<PathBuf, Error> {
-    let partial = output_path(input, "mp4.part");
+    let partial = output_path(input, folder, "mp4.part");
     let scale = resolution.map(scale_filter);
     let resize: Vec<&str> = scale.iter().flat_map(|f| ["-vf", f]).collect();
     let mut result = run(ffmpeg, input, &partial, &resize, cancel, &mut progress);
@@ -71,7 +73,7 @@ pub fn convert(
         result = run(ffmpeg, input, &partial, EVEN_SIZE_ARGS, cancel, &mut progress);
     }
     let finished = result.and_then(|()| {
-        let output = output_path(input, "mp4");
+        let output = output_path(input, folder, "mp4");
         fs::rename(&partial, &output)?;
         Ok(output)
     });
@@ -82,7 +84,7 @@ pub fn convert(
 }
 
 /// First unused `<name>_improved.<ext>`, `<name>_improved_2.<ext>`, ...
-fn output_path(input: &Path, ext: &str) -> PathBuf {
+fn output_path(input: &Path, folder: Option<&Path>, ext: &str) -> PathBuf {
     (1u32..)
         .map(|n| {
             let mut name = OsString::from(input.file_stem().unwrap_or_default());
@@ -91,7 +93,10 @@ fn output_path(input: &Path, ext: &str) -> PathBuf {
                 name.push(format!("_{n}"));
             }
             name.push(format!(".{ext}"));
-            input.with_file_name(name)
+            match folder {
+                Some(folder) => folder.join(name),
+                None => input.with_file_name(name),
+            }
         })
         .find(|p| !p.exists())
         .expect("an unused file name")
@@ -226,9 +231,11 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("video-improver-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let input = dir.join("My clip.v1.mov");
-        assert_eq!(output_path(&input, "mp4"), dir.join("My clip.v1_improved.mp4"));
+        assert_eq!(output_path(&input, None, "mp4"), dir.join("My clip.v1_improved.mp4"));
         fs::write(dir.join("My clip.v1_improved.mp4"), "").unwrap();
-        assert_eq!(output_path(&input, "mp4"), dir.join("My clip.v1_improved_2.mp4"));
+        assert_eq!(output_path(&input, None, "mp4"), dir.join("My clip.v1_improved_2.mp4"));
+        let other = dir.join("other");
+        assert_eq!(output_path(&input, Some(&other), "mp4"), other.join("My clip.v1_improved.mp4"));
         fs::remove_dir_all(&dir).unwrap();
     }
 }

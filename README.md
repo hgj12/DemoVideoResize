@@ -9,7 +9,8 @@ It works fully offline: FFmpeg is included, and nothing else needs to be install
 2. Drop in one or more videos, or click to choose them.
 3. To shrink a large video, pick a smaller size from its **Resolution** menu. The menu lists only
    sizes below the original, so a video is never enlarged.
-4. Click **Convert**. `Name_improved.mp4` appears next to each original. Existing files are never overwritten.
+4. New files are saved next to each original. To save them elsewhere, click **Change folder**.
+5. Click **Convert** to create `Name_improved.mp4`. Existing files are never overwritten.
 
 ## Install
 

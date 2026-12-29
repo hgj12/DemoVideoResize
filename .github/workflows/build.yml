@@ -67,11 +67,14 @@ jobs:
           cp -R "$RUNNER_TEMP/dmg/Video Improver.app" "$RUNNER_TEMP/"
           APP="$RUNNER_TEMP/Video Improver.app/Contents/MacOS"
           mkdir "$RUNNER_TEMP/a test"
-          "$APP/ffmpeg" -v error -f lavfi -i testsrc2=s=641x361:d=2 -f lavfi -i sine=d=2 -c:v png -c:a pcm_s16le "$RUNNER_TEMP/a test/Original.mov"
+          "$APP/ffmpeg" -v error -f lavfi -i testsrc2=s=1280x720:d=2 -f lavfi -i sine=d=2 -vf "format=rgb24,crop=641:361:0:0:exact=1" -c:v png -c:a pcm_s16le "$RUNNER_TEMP/a test/Original.mov"
           "$APP/video-improver" --convert "$RUNNER_TEMP/a test/Original.mov"
           "$APP/ffmpeg" -v error -i "$RUNNER_TEMP/a test/Original_improved.mp4" -f null -
           cp "$RUNNER_TEMP/a test/Original.mov" "$RUNNER_TEMP/a test/Small.mov"
           "$APP/video-improver" --convert "$RUNNER_TEMP/a test/Small.mov" 240
+          mkdir "$RUNNER_TEMP/other folder"
+          "$APP/video-improver" --convert "$RUNNER_TEMP/a test/Small.mov" 240 "$RUNNER_TEMP/other folder"
+          test -s "$RUNNER_TEMP/other folder/Small_improved.mp4"
           { "$APP/ffmpeg" -i "$RUNNER_TEMP/a test/Small_improved.mp4" 2>&1 || true; } | grep "x240"
           open "$RUNNER_TEMP/Video Improver.app" --args --start "$RUNNER_TEMP/a test/Original.mov"
           sleep 12
@@ -111,13 +114,16 @@ jobs:
           # Any call unpacks ffmpeg; this one is expected to fail on a missing file.
           Start-Process $app -ArgumentList "--convert", "none.mov" -Wait
           $ffmpeg = (Get-ChildItem "$env:LOCALAPPDATA\VideoImprover\ffmpeg-*.exe").FullName
-          & $ffmpeg -v error -f lavfi -i testsrc2=s=641x361:d=2 -f lavfi -i sine=d=2 -c:v png -c:a pcm_s16le "$dir\Original.mov"
+          & $ffmpeg -v error -f lavfi -i testsrc2=s=1280x720:d=2 -f lavfi -i sine=d=2 -vf "format=rgb24,crop=641:361:0:0:exact=1" -c:v png -c:a pcm_s16le "$dir\Original.mov"
           $p = Start-Process $app -ArgumentList "--convert", "`"$dir\Original.mov`"" -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "convert failed" }
           & $ffmpeg -v error -i "$dir\Original_improved.mp4" -f null -
           if ($LASTEXITCODE -ne 0) { throw "output does not decode" }
           Copy-Item "$dir\Original.mov" "$dir\Small.mov"
           Start-Process $app -ArgumentList "--convert", "`"$dir\Small.mov`"", "240" -Wait
+          mkdir "$dir\other folder" | Out-Null
+          Start-Process $app -ArgumentList "--convert", "`"$dir\Small.mov`"", "240", "`"$dir\other folder`"" -Wait
+          if (!(Test-Path "$dir\other folder\Small_improved.mp4")) { throw "save folder ignored" }
           $info = & $ffmpeg -i "$dir\Small_improved.mp4" 2>&1 | Out-String
           $global:LASTEXITCODE = 0  # ffmpeg exits with 1 when given no output
           if (!($info -match "x240")) { throw "resize failed" }
