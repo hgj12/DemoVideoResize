@@ -10,7 +10,7 @@ publish = false
 embed-ffmpeg = ["dep:flate2"]
 
 [dependencies]
-eframe = { version = "0.38.1", default-features = false, features = ["accesskit", "default_fonts", "wgpu", "x11"] }
+eframe = { version = "0.38.1", default-features = false, features = ["accesskit", "default_fonts", "system_fonts", "wgpu", "x11"] }
 flate2 = { version = "1.2.0", optional = true }
 rfd = "0.18.0"
 

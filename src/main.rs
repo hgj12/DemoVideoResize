@@ -94,7 +94,7 @@ fn work(jobs: &Jobs, ctx: &egui::Context) {
             .and_then(|f| convert::convert(&f, &input, &cancel, |p| set(State::Converting(p))));
         set(match result {
             Ok(output) => State::Done {
-                sizes: format!("{} → {}", file_size(&input), file_size(&output)),
+                sizes: format!("{} to {}", file_size(&input), file_size(&output)),
                 output,
             },
             Err(convert::Error::Cancelled) => State::Cancelled,
